@@ -215,7 +215,7 @@ async function runGlobalScan() {
     return;
   }
 
-  setScanStatus('Auditoría en curso contra catálogos HIBP...', true);
+  setScanStatus('Auditoría en curso (XposedOrNot / HIBP en vivo)...', true);
   try {
     const res = await fetchAuth('/scan', { method: 'POST' });
     const data = await res.json();
@@ -223,7 +223,7 @@ async function runGlobalScan() {
       setScanStatus(data.error || 'Error al ejecutar escaneo');
       return;
     }
-    setScanStatus(`Escaneo finalizado: ${data.totalNewBreaches} filtraciones añadidas.`);
+    setScanStatus(data.message || `Escaneo finalizado: ${data.totalNewBreaches} filtraciones añadidas.`);
     await refreshScanViews();
   } catch (err) {
     setScanStatus('Fallo de red en escaneo.');

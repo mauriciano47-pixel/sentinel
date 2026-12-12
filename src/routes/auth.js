@@ -78,9 +78,7 @@ router.post('/register', (req, res) => {
         }
       }
       return res.status(409).json({
-        error: 'El usuario ya se encuentra registrado. Inicia sesión con tu clave.',
-        user: sanitizeUser(existing),
-        token: existing.id
+        error: 'El usuario ya se encuentra registrado. Inicia sesión con tu clave.'
       });
     }
 
@@ -130,11 +128,10 @@ router.post('/login', (req, res) => {
       });
     }
 
-    // Si el usuario tiene clave configurada y se envió clave para autenticar
-    if (user.password_hash && password) {
-      const match = verifyPassword(password, user.password_hash);
-      if (!match) {
-        return res.status(401).json({ error: 'Clave de seguridad incorrecta. Acceso denegado.' });
+    // Si el usuario tiene clave configurada, su verificación es obligatoria
+    if (user.password_hash) {
+      if (!password || !verifyPassword(password, user.password_hash)) {
+        return res.status(401).json({ error: 'Clave de seguridad requerida o incorrecta. Acceso denegado.' });
       }
     }
 

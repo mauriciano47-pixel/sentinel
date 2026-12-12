@@ -266,6 +266,92 @@ function handleScanExposure(identities, requests, breaches) {
   });
 }
 
+function parseVaultXposedDetails(data) {
+  if (!data || data.Error === 'Not found') return [];
+  const details = data.ExposedBreaches && Array.isArray(data.ExposedBreaches.breaches_details)
+    ? data.ExposedBreaches.breaches_details
+    : [];
+  return details.map(item => ({
+    breach_name: item.breach || 'Incidente-XON',
+    breach_title: item.breach || 'Incidente Público Verificado',
+    breach_date: item.xposed_date || null,
+    compromisedData: item.xposed_data
+      ? String(item.xposed_data).split(';').map(s => s.trim()).filter(Boolean)
+      : ['Correo electrónico'],
+    description: item.details || 'Filtración verificada en el índice público de XposedOrNot.'
+  }));
+}
+
+async function clientSideEmailBreachCheck(email) {
+  if (!email || !email.includes('@')) return { status: 'skipped', breaches: [] };
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+
+  try {
+    const res = await fetch(
+      `https://api.xposedornot.com/v1/breach-analytics?email=${encodeURIComponent(email)}`,
+      controller ? { signal: controller.signal } : {}
+    );
+    if (res.status === 404) return { status: 'verified_clean', breaches: [] };
+    if (!res.ok) return { status: 'offline_unverified', breaches: [] };
+    const data = await res.json();
+    const breaches = parseVaultXposedDetails(data);
+    return { status: 'verified_live', breaches };
+  } catch (_) {
+    return { status: 'offline_unverified', breaches: [] };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function appendUniqueBreaches(identity, foundBreaches, storedBreaches) {
+  let added = 0;
+  for (const item of foundBreaches) {
+    const exists = storedBreaches.some(b => b.identity_id === identity.id && b.breach_name === item.breach_name);
+    if (exists) continue;
+    storedBreaches.push({
+      id: 'br_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      identity_id: identity.id,
+      identity_value: identity.value,
+      identity_type: 'email',
+      breach_name: item.breach_name,
+      breach_title: item.breach_title,
+      breach_date: item.breach_date,
+      compromisedData: item.compromisedData,
+      description: item.description,
+      is_mitigated: 0,
+      detected_at: new Date().toISOString()
+    });
+    identity.breach_count = (identity.breach_count || 0) + 1;
+    added++;
+  }
+  return added;
+}
+
+async function runVaultEmailScan(identities, storedBreaches) {
+  let totalNewBreaches = 0;
+  let verifiedEmails = 0;
+  let skippedNonEmail = 0;
+  let offlineEmails = 0;
+
+  for (const id of identities) {
+    const isEmail = id.type === 'email' || (id.value && id.value.includes('@'));
+    if (!isEmail) {
+      skippedNonEmail++;
+      continue;
+    }
+    const res = await clientSideEmailBreachCheck(id.value);
+    if (res.status === 'offline_unverified') {
+      offlineEmails++;
+      continue;
+    }
+    verifiedEmails++;
+    totalNewBreaches += appendUniqueBreaches(id, res.breaches, storedBreaches);
+  }
+
+  return { totalNewBreaches, verifiedEmails, skippedNonEmail, offlineEmails };
+}
+
 async function handleScanEndpoint(path, method, options) {
   if (path === '/scan/password' && method === 'POST') {
     const body = options.body ? JSON.parse(options.body) : {};
@@ -299,29 +385,26 @@ async function handleScanEndpoint(path, method, options) {
   if (path === '/scan' && method === 'POST') {
     const identities = getStored(STORAGE_KEYS.IDENTITIES);
     const breaches = getStored(STORAGE_KEYS.BREACHES);
-    let newCount = 0;
-    for (const id of identities) {
-      if (id.type === 'phone' && !breaches.some(b => b.identity_id === id.id && b.breach_name === 'Facebook-533M')) {
-        breaches.push({
-          id: 'br_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-          identity_id: id.id,
-          identity_value: id.value,
-          identity_type: 'phone',
-          breach_name: 'Facebook-533M',
-          breach_title: 'Facebook 533M Global Phone Leak',
-          breach_date: '2021-04-03',
-          compromisedData: ['Número telefónico', 'Nombre completo', 'Ubicación'],
-          description: 'Filtración masiva de 533 millones de números de teléfono expuesta en foros de ciberdelincuencia.',
-          is_mitigated: 0,
-          detected_at: new Date().toISOString()
-        });
-        id.breach_count = (id.breach_count || 0) + 1;
-        newCount++;
-      }
-    }
+    const summary = await runVaultEmailScan(identities, breaches);
     setStored(STORAGE_KEYS.BREACHES, breaches);
     setStored(STORAGE_KEYS.IDENTITIES, identities);
-    return new LocalVaultResponse({ success: true, totalNewBreaches: newCount });
+
+    let msg = `Escaneo XposedOrNot completado (${summary.verifiedEmails} correo(s) verificados): ${summary.totalNewBreaches} nuevas filtraciones.`;
+    if (summary.skippedNonEmail > 0) {
+      msg += ` (${summary.skippedNonEmail} teléfono/alias omitidos: sin feed gratuito público).`;
+    }
+    if (summary.offlineEmails > 0) {
+      msg += ` (${summary.offlineEmails} correo(s) sin respuesta de red).`;
+    }
+
+    return new LocalVaultResponse({
+      success: true,
+      totalNewBreaches: summary.totalNewBreaches,
+      verifiedEmails: summary.verifiedEmails,
+      skippedNonEmail: summary.skippedNonEmail,
+      offlineEmails: summary.offlineEmails,
+      message: msg
+    });
   }
 
   return new LocalVaultResponse({ success: true });
@@ -354,6 +437,7 @@ async function handleLocalVault(endpoint, options = {}) {
 if (typeof window !== 'undefined') {
   window.handleLocalVault = handleLocalVault;
   window.clientSideKAnonymity = clientSideKAnonymity;
+  window.clientSideEmailBreachCheck = clientSideEmailBreachCheck;
   window.getVaultPlatforms = getVaultPlatforms;
 }
 
@@ -361,6 +445,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     handleLocalVault,
     clientSideKAnonymity,
+    clientSideEmailBreachCheck,
+    parseVaultXposedDetails,
     enrichLocalDeadline
   };
 }

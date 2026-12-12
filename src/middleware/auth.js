@@ -5,11 +5,12 @@ const db = require('../config/db');
  * Permite desarrollo ágil local y se conecta transparentemente a Firebase Auth en producción.
  */
 async function authenticate(req, res, next) {
+  const isProd = process.env.NODE_ENV === 'production';
   const authHeader = req.headers.authorization;
-  const customUserId = req.headers['x-user-id'];
-  const queryToken = req.query && req.query.token ? String(req.query.token).trim() : null;
+  const customUserId = !isProd ? req.headers['x-user-id'] : null;
+  const queryToken = !isProd && req.query && req.query.token ? String(req.query.token).trim() : null;
 
-  // 0. Modo Token vía Query Param (p.ej. descargas directas de PDFs o webhooks)
+  // 0. Modo Token vía Query Param (solo desarrollo/pruebas locales)
   if (queryToken) {
     const userByQuery = db.get('SELECT * FROM users WHERE id = ?', [queryToken]);
     if (userByQuery) {
@@ -18,8 +19,8 @@ async function authenticate(req, res, next) {
     }
   }
 
-  // 1. Modo Local / Soberano de Desarrollo
-  if (!authHeader && (!process.env.FIREBASE_PROJECT_ID || customUserId)) {
+  // 1. Modo Local / Soberano de Desarrollo (deshabilitado en producción)
+  if (!isProd && !authHeader && (!process.env.FIREBASE_PROJECT_ID || customUserId)) {
     const userId = customUserId || 'user_local_soberano';
     const user = db.get('SELECT * FROM users WHERE id = ?', [userId]);
 
@@ -57,22 +58,24 @@ async function authenticate(req, res, next) {
       }
     }
 
-    // Modo token / ID de usuario registrado (Bearer <userId>)
-    const userByToken = db.get('SELECT * FROM users WHERE id = ?', [token]);
-    if (userByToken) {
-      req.user = userByToken;
-      return next();
-    }
+    if (!isProd) {
+      // Modo token / ID de usuario registrado (solo entorno local/test)
+      const userByToken = db.get('SELECT * FROM users WHERE id = ?', [token]);
+      if (userByToken) {
+        req.user = userByToken;
+        return next();
+      }
 
-    // Modo token local de prueba (Bearer local_master_token)
-    if (token === 'local_master_token') {
-      req.user = db.get('SELECT * FROM users WHERE id = ?', ['user_local_soberano']);
-      return next();
+      // Modo token local de prueba (Bearer local_master_token)
+      if (token === 'local_master_token') {
+        req.user = db.get('SELECT * FROM users WHERE id = ?', ['user_local_soberano']);
+        return next();
+      }
     }
   }
 
-  // Fallback seguro: Si no se especifica token en desarrollo local, asignamos el usuario soberano
-  if (process.env.NODE_ENV !== 'production') {
+  // Fallback de desarrollo local: nunca activo en producción
+  if (!isProd) {
     const user = db.get('SELECT * FROM users WHERE id = ?', ['user_local_soberano']);
     if (user) {
       req.user = user;

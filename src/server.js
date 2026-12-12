@@ -15,12 +15,39 @@ const reportsRoutes = require('./routes/reports');
 
 const app = express();
 
-// 1. Seguridad y Middlewares Globales
+// 1. Seguridad y Middlewares Globales (CSP estricto + CORS restringido por lista blanca)
+const configuredOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
+const defaultDevOrigins = ['http://localhost:3001', 'http://127.0.0.1:3001', 'http://localhost:5173'];
+const allowedOrigins = configuredOrigins.length > 0
+  ? configuredOrigins
+  : (process.env.NODE_ENV === 'production' ? ['https://mauriciano47-pixel.github.io'] : defaultDevOrigins);
+
 app.use(helmet({
-  contentSecurityPolicy: false // Permite estilos de Google Fonts y scripts locales sin bloqueos
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      connectSrc: ["'self'", 'https://api.pwnedpasswords.com', 'https://api.xposedornot.com', 'https://mauriciano47-pixel.github.io'],
+      frameAncestors: ["'none'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"]
+    }
+  }
 }));
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origen no autorizado por política CORS de SENTINEL'));
+  },
   credentials: true
 }));
 app.use(express.json());
